@@ -42,11 +42,12 @@ In DeepSeek Harness:
 ```
 
 ```text
-Session eval — a1b2c3d4… (dsh-session-eval v0.4.3)
+Session eval — a1b2c3d4… (dsh-session-eval v0.6.0)
 Overall: A
-  Reliability   A    2/87 tool results errored (2.3%)
-  Re-ask        A    1 re-ask signal(s) over 23 turns (0.4/10 turns)
-  Tool load     B    3.8 tool calls per turn
+  Reliability    A    2/87 tool results errored (2.3%)
+  Re-ask         A    1 re-ask signal(s) over 23 turns (0.4/10 turns)
+  Tool load      B    3.8 tool calls per turn
+  Evidence order A    1/18 turns answered before evidence (5.6%)
 Notes:
   • Wall time 41.2 min over 23 turns.
 ```
@@ -144,9 +145,10 @@ The thresholds are defaults, not laws. A `gradeBands` block under the plugin's c
 ```yaml
 session-eval:
   gradeBands:
-    reliability: [4, 8, 15, 30]   # tool error-rate percent
-    reask: [0, 2, 4, 8]           # corrections per 10 user turns
-    toolLoad: [0.1, 0.5, 8, 20]   # tool calls per turn: [lowC, lowB, highC, highD]
+    reliability: [4, 8, 15, 30]     # tool error-rate percent
+    reask: [0, 2, 4, 8]             # corrections per 10 user turns
+    toolLoad: [0.1, 0.5, 8, 20]     # tool calls per turn: [lowC, lowB, highC, highD]
+    evidenceOrder: [10, 30, 50, 70] # answered-before-evidence percent
 ```
 
 Any subset may be overridden; unlisted dimensions keep the documented defaults. Unknown keys, wrong arity, non-numeric, negative, or non-ascending values fail fast at plugin load with a readable error — sessions are never graded against bands nobody chose.
@@ -155,19 +157,38 @@ Typical use: grade the ten sessions before and after a plugin or prompt change; 
 
 ## Dimensions & thresholds
 
-All grades derive from three deterministic metrics. `n/a` when the session lacks the relevant activity.
+All grades derive from four deterministic metrics. `n/a` when the session lacks the relevant activity.
 
 | Dimension | Metric | A | B | C | D | E |
 |---|---|---|---|---|---|---|
 | Reliability | tool error rate | ≤5% | ≤10% | ≤20% | ≤35% | >35% |
 | Re-ask | corrections per 10 turns¹ | 0 | ≤1 | ≤2 | ≤4 | >4 |
 | Tool load | tool calls per turn | 0.5–8 | 0.1–0.5 or just above 8 | <0.1 or 8–20 | >20 | — |
+| Evidence order | answered-before-evidence rate² | ≤10% | ≤30% | ≤50% | ≤70% | >70% |
 
 ¹ A *correction signal* is each extra user message inside a consecutive-user run — the human re-asking before any assistant reply, a behavioral proxy for "the agent didn't get it right the first time."
 
+² See [Why answer-only grading is not enough](#why-answer-only-grading-is-not-enough).
+
 `Overall` is the **worst** graded dimension — conservative by design. Thresholds are constants in [`src/grade.ts`](src/grade.ts); making them configurable is on the roadmap (see issues).
 
-Diff verdicts include a noise band (±2pp error rate, ±0.5 re-ask, ±1 tool load) so trivial jitter doesn't cry regression.
+Diff verdicts include a noise band (±2pp error rate, ±0.5 re-ask, ±1 tool load, ±10pp evidence order) so trivial jitter doesn't cry regression.
+
+## Why answer-only grading is not enough
+
+A session can produce the **right final answer along the wrong path**: the model answers first, then fetches evidence that happens to agree. Reliability, Re-ask, and Tool load are aggregates — they see *how much* tool traffic happened, never *when* it happened relative to the answer. Two sessions with identical turn counts, tool counts, error rates, and final answers can still differ in whether the answer was grounded.
+
+Evidence order measures exactly that, deterministically:
+
+- A *turn* is the event run between one user message and the next.
+- A turn is *evidence-eligible* when it holds at least one assistant message and one **non-error** tool result — turns with no tools cannot be judged, and errored calls prove nothing.
+- The *answer message* is the turn's assistant message with the longest visible text (ties break to the later message, since a final answer tends to come last). Interjections like "let me check" are short by comparison, so they don't mask the real answer.
+- The turn counts against the session when the answer message precedes the turn's first non-error tool result — the agent committed to a conclusion before looking.
+- Turns whose assistant content the adapter cannot read are excluded and noted, never guessed at.
+
+The defaults are deliberately lenient (E only above 70%) because answering before evidence is sometimes legitimate — the human may ask for a guess-then-verify on purpose. Tighten `evidenceOrder` bands in config when your workflow forbids it.
+
+This is the same class of check [agent-inspect](https://github.com/rajudandigam/agent-inspect) ships for TypeScript agents as instrumented trajectory contracts — including their [`broken-agent-debugging` starter](https://github.com/rajudandigam/agent-inspect/tree/main/examples/starters/broken-agent-debugging), whose same-answer/wrong-path fixture and typed step-order relation ([e65e944](https://github.com/rajudandigam/agent-inspect/commit/e65e94452fe784908565144b95c63366bfca96f6), [d9ab3e9](https://github.com/rajudandigam/agent-inspect/commit/d9ab3e981ba1cbac635924b8f9585469a20ece47)) this dimension mirrors. The difference: no instrumentation required — it is computed retroactively over session logs that already exist, so yesterday's sessions can be graded for path discipline today.
 
 ## Determinism guarantee
 

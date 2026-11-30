@@ -23,6 +23,13 @@ export interface EvalEvent {
   readonly tool?: string
   /** Whether a `tool_result` reported an error. */
   readonly isError?: boolean
+  /**
+   * Visible answer-text length for `assistant` events: the string length for
+   * string content, or the summed length of `text` blocks for block content.
+   * `undefined` when the content shape is unrecognized. The length, not the
+   * text, is kept — grading never needs the words themselves.
+   */
+  readonly textLength?: number
 }
 
 /** Deterministic per-session metrics. */
@@ -41,6 +48,17 @@ export interface SessionMetrics {
   readonly correctionRate: number
   /** toolCalls / max(1, userTurns). */
   readonly toolLoad: number
+  /**
+   * Turns that pair at least one assistant message with at least one
+   * non-error tool result — the denominator of Evidence order.
+   */
+  readonly evidenceTurns: number
+  /** Evidence-eligible turns whose answer message preceded the turn's first non-error tool result. */
+  readonly answerBeforeEvidence: number
+  /** answerBeforeEvidence / max(1, evidenceTurns). 0 when no evidence-eligible turns. */
+  readonly answerBeforeEvidenceRate: number
+  /** Turns excluded from Evidence order because no assistant content was readable. */
+  readonly evidenceUnreadableTurns: number
   /** wall-clock span in ms (last.time - first.time); 0 for empty sessions. */
   readonly wallMs: number
   readonly firstTime: number | null
@@ -52,7 +70,7 @@ export type Grade = 'A' | 'B' | 'C' | 'D' | 'E'
 
 /** One graded dimension. */
 export interface DimensionGrade {
-  readonly dimension: 'Reliability' | 'Re-ask' | 'Tool load'
+  readonly dimension: 'Reliability' | 'Re-ask' | 'Tool load' | 'Evidence order'
   readonly grade: Grade | 'n/a'
   readonly detail: string
 }

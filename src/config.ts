@@ -9,9 +9,10 @@
  * ```yaml
  * session-eval:
  *   gradeBands:
- *     reliability: [4, 8, 15, 30]   # tool error-rate percent, A–D upper bounds
- *     reask: [0, 2, 4, 8]           # corrections per 10 user turns
- *     toolLoad: [0.1, 0.5, 8, 20]   # tool calls per turn: [lowC, lowB, highC, highD]
+ *     reliability: [4, 8, 15, 30]     # tool error-rate percent, A–D upper bounds
+ *     reask: [0, 2, 4, 8]             # corrections per 10 user turns
+ *     toolLoad: [0.1, 0.5, 8, 20]     # tool calls per turn: [lowC, lowB, highC, highD]
+ *     evidenceOrder: [10, 30, 50, 70] # answered-before-evidence percent, A–D upper bounds
  * ```
  *
  * Unknown keys, wrong arity, non-numeric, negative or non-ascending values
@@ -28,13 +29,14 @@ export interface EvalPluginConfig {
     readonly reliability?: readonly unknown[]
     readonly reask?: readonly unknown[]
     readonly toolLoad?: readonly unknown[]
+    readonly evidenceOrder?: readonly unknown[]
   }
 }
 
-const DIMENSIONS = ['reliability', 'reask', 'toolLoad'] as const
+const DIMENSIONS = ['reliability', 'reask', 'toolLoad', 'evidenceOrder'] as const
 type Dimension = (typeof DIMENSIONS)[number]
 
-const SHAPE = '4 ascending numbers: reliability = tool error-rate percent A–D upper bounds, reask = corrections per 10 user turns, toolLoad = [lowC, lowB, highC, highD] tool calls per turn'
+const SHAPE = '4 ascending numbers: reliability = tool error-rate percent A–D upper bounds, reask = corrections per 10 user turns, toolLoad = [lowC, lowB, highC, highD] tool calls per turn, evidenceOrder = answered-before-evidence percent A–D upper bounds'
 
 function parseDimension(dimension: Dimension, raw: readonly unknown[]): number[] {
   const where = `gradeBands.${dimension}`
@@ -76,16 +78,21 @@ export function parseGradeBands(config: unknown): GradeBands {
     if (entry !== undefined) overrides[dimension] = parseDimension(dimension, entry)
   }
 
-  // Config units are percent for reliability; grading works on fractions.
+  // Config units are percent for the two rate dimensions (reliability,
+  // evidenceOrder); grading works on fractions.
   // parseDimension guarantees arity 4, so the tuples are safe to cast.
   const quad = (dimension: Dimension): readonly [number, number, number, number] =>
     overrides[dimension] as unknown as readonly [number, number, number, number]
   const reliability: readonly [number, number, number, number] = overrides.reliability !== undefined
     ? (overrides.reliability.map((v) => v / 100) as unknown as readonly [number, number, number, number])
     : DEFAULT_GRADE_BANDS.reliability
+  const evidenceOrder: readonly [number, number, number, number] = overrides.evidenceOrder !== undefined
+    ? (overrides.evidenceOrder.map((v) => v / 100) as unknown as readonly [number, number, number, number])
+    : DEFAULT_GRADE_BANDS.evidenceOrder
   return {
     reliability,
     reask: overrides.reask !== undefined ? quad('reask') : DEFAULT_GRADE_BANDS.reask,
     toolLoad: overrides.toolLoad !== undefined ? quad('toolLoad') : DEFAULT_GRADE_BANDS.toolLoad,
+    evidenceOrder,
   }
 }

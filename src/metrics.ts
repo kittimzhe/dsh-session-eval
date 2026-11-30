@@ -29,6 +29,7 @@ export function computeMetrics(sessionId: string, events: readonly EvalEvent[]):
   const toolCalls = Math.max(toolEvents.length, toolResults.length)
   const toolErrors = toolResults.filter((e) => e.isError === true).length
   const corrections = countCorrections(events)
+  const evidence = countAnswerBeforeEvidence(events)
   const times = events.map((e) => e.time).filter((t) => Number.isFinite(t))
   const firstTime = times.length > 0 ? Math.min(...times) : null
   const lastTime = times.length > 0 ? Math.max(...times) : null
@@ -44,10 +45,65 @@ export function computeMetrics(sessionId: string, events: readonly EvalEvent[]):
     corrections,
     correctionRate: userTurns > 0 ? (corrections / userTurns) * 10 : 0,
     toolLoad: userTurns > 0 ? toolCalls / userTurns : 0,
+    evidenceTurns: evidence.evidenceTurns,
+    answerBeforeEvidence: evidence.answerBeforeEvidence,
+    answerBeforeEvidenceRate: evidence.evidenceTurns > 0 ? evidence.answerBeforeEvidence / evidence.evidenceTurns : 0,
+    evidenceUnreadableTurns: evidence.evidenceUnreadableTurns,
     wallMs: firstTime !== null && lastTime !== null ? lastTime - firstTime : 0,
     firstTime,
     lastTime,
   }
+}
+
+/**
+ * Evidence-order accounting. A turn is the event run between one user
+ * message and the next; it is evidence-eligible when it holds at least one
+ * assistant message and one non-error tool result. The answer message is the
+ * eligible turn's assistant message with the longest visible text (ties
+ * break to the later message, since a final answer tends to come last); the
+ * turn counts against the session when that answer precedes the turn's
+ * first non-error tool result. Turns whose assistant content is entirely
+ * unreadable are excluded and counted separately, and events before the
+ * first user message open no turn.
+ */
+function countAnswerBeforeEvidence(events: readonly EvalEvent[]): {
+  readonly evidenceTurns: number
+  readonly answerBeforeEvidence: number
+  readonly evidenceUnreadableTurns: number
+} {
+  const turns: EvalEvent[][] = []
+  let current: EvalEvent[] = []
+  let opened = false
+  for (const event of events) {
+    if (event.kind === 'user') {
+      if (opened) turns.push(current)
+      current = []
+      opened = true
+    } else if (opened) {
+      current.push(event)
+    }
+  }
+  if (opened) turns.push(current)
+
+  let evidenceTurns = 0
+  let answerBeforeEvidence = 0
+  let evidenceUnreadableTurns = 0
+  for (const turn of turns) {
+    const answers = turn.filter((e) => e.kind === 'assistant')
+    if (answers.length === 0) continue
+    const evidence = turn.filter((e) => e.kind === 'tool_result' && e.isError !== true)
+    if (evidence.length === 0) continue
+    const readable = answers.filter((e) => typeof e.textLength === 'number')
+    if (readable.length === 0) {
+      evidenceUnreadableTurns += 1
+      continue
+    }
+    let answer = readable[0]!
+    for (const candidate of readable) if (candidate.textLength! >= answer.textLength!) answer = candidate
+    evidenceTurns += 1
+    if (answer.seq < evidence[0]!.seq) answerBeforeEvidence += 1
+  }
+  return { evidenceTurns, answerBeforeEvidence, evidenceUnreadableTurns }
 }
 
 /**
@@ -56,6 +112,10 @@ export function computeMetrics(sessionId: string, events: readonly EvalEvent[]):
  * Defensive by design: the adapter matches the `user/message`,
  * `assistant/message`, `tool/call`, `tool/result` event-type vocabulary
  * (plus role-based fallbacks) and never throws — unknown shapes are skipped.
+ * The message envelope is read from either location it occurs: canonical
+ * session events carry the payload under `data.message` (with tool names at
+ * `data.name`), while pre-envelope and test shapes put it at the top-level
+ * `message` / `payload` key.
  */
 export function adaptEvents(raw: readonly unknown[]): EvalEvent[] {
   const out: EvalEvent[] = []
@@ -64,13 +124,22 @@ export function adaptEvents(raw: readonly unknown[]): EvalEvent[] {
     if (event == null || typeof event !== 'object') continue
     const seq = typeof event.seq === 'number' ? event.seq : i
     const time = typeof event.time === 'number' ? event.time : 0
-    const message = (event.message ?? event.payload) as Record<string, unknown> | undefined
+    const data = isRecord(event.data) ? event.data : undefined
+    const message = firstRecord(event.message, event.payload, data?.message)
     const typeRaw = String(event.type ?? message?.type ?? '')
     const kind = classify(typeRaw, message)
     if (kind === null) continue
     const isError = readBool(message, 'isError') ?? readBool(message, 'is_error') ?? readBool(event, 'isError')
-    const tool = typeof message?.tool === 'string' ? message.tool : typeof message?.name === 'string' ? message.name : undefined
-    out.push({ seq, time, kind, tool: kind === 'tool_call' || kind === 'tool_result' ? tool : undefined, isError: kind === 'tool_result' ? isError === true : undefined })
+    const tool = firstString(message?.tool, data?.name)
+    const textLength = kind === 'assistant' ? assistantTextLength(message?.content) : undefined
+    out.push({
+      seq,
+      time,
+      kind,
+      tool: kind === 'tool_call' || kind === 'tool_result' ? tool : undefined,
+      isError: kind === 'tool_result' ? isError === true : undefined,
+      textLength: kind === 'assistant' ? textLength : undefined,
+    })
   }
   return out.sort((a, b) => a.seq - b.seq)
 }
@@ -102,4 +171,35 @@ function classify(type: string, message: Record<string, unknown> | undefined): E
 function readBool(source: Record<string, unknown> | undefined, key: string): boolean | undefined {
   const value = source?.[key]
   return typeof value === 'boolean' ? value : undefined
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function firstRecord(...values: readonly unknown[]): Record<string, unknown> | undefined {
+  for (const value of values) if (isRecord(value)) return value
+  return undefined
+}
+
+function firstString(...values: readonly unknown[]): string | undefined {
+  for (const value of values) if (typeof value === 'string') return value
+  return undefined
+}
+
+/**
+ * Measure the visible answer text of one assistant message: the length of
+ * string content, or the summed length of `text`-block strings for block
+ * content (reasoning and tool-call blocks contribute 0). `undefined` when
+ * the content shape is unrecognized — those turns are excluded from
+ * Evidence order rather than guessed at.
+ */
+function assistantTextLength(content: unknown): number | undefined {
+  if (typeof content === 'string') return content.length
+  if (!Array.isArray(content)) return undefined
+  let total = 0
+  for (const block of content) {
+    if (isRecord(block) && block.type === 'text' && typeof block.text === 'string') total += block.text.length
+  }
+  return total
 }

@@ -208,7 +208,7 @@ async function runCompare(
   lines.push(`Baseline comparison — ${id8(baseline.sessionId)} → ${id8(sessionIdRaw)} · baseline of ${stampIso(baseline.at)} (${generator})`)
   lines.push(`Overall: ${report.overall} — ${report.summary}`)
   for (const delta of report.deltas) {
-    lines.push(`  ${delta.dimension.padEnd(13)} ${delta.before} → ${delta.after}  (${formatDimensionChange(delta.dimension, delta.change)})  ${delta.verdict}`)
+    lines.push(`  ${delta.dimension.padEnd(14)} ${delta.before} → ${delta.after}  (${formatDimensionChange(delta.dimension, delta.change)})  ${delta.verdict}`)
   }
   return { kind: 'success', text: lines.join('\n') }
 }

@@ -1,3 +1,16 @@
+## 0.6.0 — 2026-11-30
+
+Evidence order: the first path-sensitive dimension.
+
+- New: `Evidence order` grades the **answered-before-evidence rate** — the share of turns whose answer message precedes the turn's first non-error tool result. A turn is the event run between user messages; it is evidence-eligible when it holds an assistant message and a non-error tool result; the answer message is the longest-visible-text assistant message (ties to the later one). Errored results prove nothing, toolless turns cannot be judged, and turns with unreadable assistant content are excluded and noted, never guessed at. Defaults A ≤10% / B ≤30% / C ≤50% / D ≤70% / E above — deliberately lenient because guess-then-verify is sometimes intentional; `gradeBands.evidenceOrder` (percent units, like reliability) tightens it per profile. `n/a` with a note when no turn pairs answers with evidence; the dimension's diff noise band is ±10pp (rates move in one-turn steps).
+- The driver: three aggregate dimensions cannot see **when** tool traffic happened relative to the answer. Two sessions with identical turn counts, tool counts, error rates, and identical final answers can still differ in whether the answer was grounded — the same-order/wrong-path class the agent-inspect `broken-agent-debugging` starter demonstrates with instrumented trajectory contracts ([e65e944], [d9ab3e9]). This dimension computes the same discipline retroactively over persisted DSH session logs: no instrumentation, no new runs, yesterday's sessions gradeable today. README (en/zh) gains a "Why answer-only grading is not enough" section with the full derivation.
+- Fix: `adaptEvents` now reads the **canonical session event envelope**. Production `sessionQuery.readSession` events carry the payload under `data` (`data.message` for assistant/tool-result messages, `data.name` for tool names) — the adapter previously read only the top-level `message`/`payload` key, so `isError` flags and tool names from real sessions were silently dropped (Reliability saw zero tool errors on every production session; the synthetic test fixtures happened to use the non-canonical shape the old reader matched). Both envelopes are now supported; the canonical one is covered by new tests.
+- Compatibility: baseline records written by ≤0.5.0 deserialize without the new metrics fields; `/eval-baseline compare` and `/eval-diff` skip the Evidence order delta for those records instead of grading `undefined` (locked by a test that strips the field from a fresh record). New records carry `evidenceTurns`, `answerBeforeEvidence`, `answerBeforeEvidenceRate`, `evidenceUnreadableTurns` in the persisted metrics. Dimension columns in card/trend/diff renderers widened by one character to fit the new name.
+- 120 tests green (13 new in `test/evidenceOrder.test.ts`: envelope projection, turn accounting, band boundaries, the README two-session story, diff verdicts, legacy-record skipping), `tsc --noEmit` clean, `lib/` rebuilt.
+
+[e65e944]: https://github.com/rajudandigam/agent-inspect/commit/e65e94452fe784908565144b95c63366bfca96f6
+[d9ab3e9]: https://github.com/rajudandigam/agent-inspect/commit/d9ab3e981ba1cbac635924b8f9585469a20ece47
+
 ## 0.5.0 — 2026-11-25
 
 Baseline persistence + session-format guardrails.

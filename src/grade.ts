@@ -10,12 +10,14 @@ import type { DimensionGrade, Grade, GradeCard, SessionMetrics } from './types.t
  * Each array holds the A/B/C/D upper bounds in ascending order; anything
  * above the D bound grades E. Reliability bounds are error-rate fractions,
  * re-ask bounds are corrections per 10 user turns, tool-load bounds are
- * calls per turn as [lowC, lowB, highC, highD].
+ * calls per turn as [lowC, lowB, highC, highD], and evidence-order bounds
+ * are answered-before-evidence rate fractions (lower is better).
  */
 export interface GradeBands {
   readonly reliability: readonly [number, number, number, number]
   readonly reask: readonly [number, number, number, number]
   readonly toolLoad: readonly [number, number, number, number]
+  readonly evidenceOrder: readonly [number, number, number, number]
 }
 
 /** The documented defaults; unchanged when no config is given. */
@@ -23,6 +25,7 @@ export const DEFAULT_GRADE_BANDS: GradeBands = {
   reliability: [0.05, 0.10, 0.20, 0.35],
   reask: [0, 1, 2, 4],
   toolLoad: [0.1, 0.5, 8, 20],
+  evidenceOrder: [0.10, 0.30, 0.50, 0.70],
 }
 
 function gradeBy(rate: number, bands: readonly number[]): Grade {
@@ -85,6 +88,21 @@ export function gradeSession(m: SessionMetrics, bands: Partial<GradeBands> = {})
       grade = worst(grade, m.toolLoad > highD ? 'D' : 'C')
     }
     dimensions.push({ dimension: 'Tool load', grade, detail: `${m.toolLoad.toFixed(1)} tool calls per turn` })
+  }
+
+  if (m.evidenceTurns === 0) {
+    dimensions.push({ dimension: 'Evidence order', grade: 'n/a', detail: 'no answer-with-evidence turns' })
+    notes.push('Evidence order is n/a — no turn paired an assistant answer with non-error tool evidence.')
+  } else {
+    const grade = gradeBy(m.answerBeforeEvidenceRate, b.evidenceOrder)
+    dimensions.push({
+      dimension: 'Evidence order',
+      grade,
+      detail: `${m.answerBeforeEvidence}/${m.evidenceTurns} turns answered before evidence (${pct(m.answerBeforeEvidenceRate)})`,
+    })
+  }
+  if (m.evidenceUnreadableTurns > 0) {
+    notes.push(`Evidence order excluded ${m.evidenceUnreadableTurns} turn(s) whose assistant content was unreadable.`)
   }
 
   if (m.events === 0) notes.push('Session is empty — all dimensions are provisional.')

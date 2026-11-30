@@ -105,7 +105,7 @@ export function parseEvalDiffArgs(rawInput: string): EvalDiffArgs | string {
 export function renderCard(card: GradeCard, generator: string): string {
   const lines: string[] = [`Session eval — ${id8(card.sessionId)} (${generator})`, `Overall: ${card.overall}`]
   for (const dimension of card.dimensions) {
-    lines.push(`  ${dimension.dimension.padEnd(13)} ${String(dimension.grade).padEnd(3)} ${dimension.detail}`)
+    lines.push(`  ${dimension.dimension.padEnd(14)} ${String(dimension.grade).padEnd(3)} ${dimension.detail}`)
   }
   if (card.notes.length > 0) {
     lines.push('Notes:')
@@ -121,7 +121,7 @@ export function renderTrend(report: TrendReport, generator: string): string {
     `Overall: ${report.overall} — ${report.summary}`,
   ]
   for (const delta of report.deltas) {
-    lines.push(`  ${delta.dimension.padEnd(13)} ${delta.before} → ${delta.after}   ${delta.verdict}`)
+    lines.push(`  ${delta.dimension.padEnd(14)} ${delta.before} → ${delta.after}   ${delta.verdict}`)
   }
   return lines.join('\n')
 }

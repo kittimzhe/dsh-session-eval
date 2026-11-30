@@ -25,6 +25,13 @@ interface EvalEvent {
   readonly tool?: string;
   /** Whether a `tool_result` reported an error. */
   readonly isError?: boolean;
+  /**
+   * Visible answer-text length for `assistant` events: the string length for
+   * string content, or the summed length of `text` blocks for block content.
+   * `undefined` when the content shape is unrecognized. The length, not the
+   * text, is kept — grading never needs the words themselves.
+   */
+  readonly textLength?: number;
 }
 /** Deterministic per-session metrics. */
 interface SessionMetrics {
@@ -42,6 +49,17 @@ interface SessionMetrics {
   readonly correctionRate: number;
   /** toolCalls / max(1, userTurns). */
   readonly toolLoad: number;
+  /**
+   * Turns that pair at least one assistant message with at least one
+   * non-error tool result — the denominator of Evidence order.
+   */
+  readonly evidenceTurns: number;
+  /** Evidence-eligible turns whose answer message preceded the turn's first non-error tool result. */
+  readonly answerBeforeEvidence: number;
+  /** answerBeforeEvidence / max(1, evidenceTurns). 0 when no evidence-eligible turns. */
+  readonly answerBeforeEvidenceRate: number;
+  /** Turns excluded from Evidence order because no assistant content was readable. */
+  readonly evidenceUnreadableTurns: number;
   /** wall-clock span in ms (last.time - first.time); 0 for empty sessions. */
   readonly wallMs: number;
   readonly firstTime: number | null;
@@ -51,7 +69,7 @@ interface SessionMetrics {
 type Grade = 'A' | 'B' | 'C' | 'D' | 'E';
 /** One graded dimension. */
 interface DimensionGrade {
-  readonly dimension: 'Reliability' | 'Re-ask' | 'Tool load';
+  readonly dimension: 'Reliability' | 'Re-ask' | 'Tool load' | 'Evidence order';
   readonly grade: Grade | 'n/a';
   readonly detail: string;
 }
@@ -95,6 +113,10 @@ declare function computeMetrics(sessionId: string, events: readonly EvalEvent[])
  * Defensive by design: the adapter matches the `user/message`,
  * `assistant/message`, `tool/call`, `tool/result` event-type vocabulary
  * (plus role-based fallbacks) and never throws — unknown shapes are skipped.
+ * The message envelope is read from either location it occurs: canonical
+ * session events carry the payload under `data.message` (with tool names at
+ * `data.name`), while pre-envelope and test shapes put it at the top-level
+ * `message` / `payload` key.
  */
 declare function adaptEvents(raw: readonly unknown[]): EvalEvent[];
 /**
@@ -111,12 +133,14 @@ declare function zeroProjectionNote(raw: readonly unknown[]): string | null;
  * Each array holds the A/B/C/D upper bounds in ascending order; anything
  * above the D bound grades E. Reliability bounds are error-rate fractions,
  * re-ask bounds are corrections per 10 user turns, tool-load bounds are
- * calls per turn as [lowC, lowB, highC, highD].
+ * calls per turn as [lowC, lowB, highC, highD], and evidence-order bounds
+ * are answered-before-evidence rate fractions (lower is better).
  */
 interface GradeBands {
   readonly reliability: readonly [number, number, number, number];
   readonly reask: readonly [number, number, number, number];
   readonly toolLoad: readonly [number, number, number, number];
+  readonly evidenceOrder: readonly [number, number, number, number];
 }
 /**
  * Grade one session deterministically. `bands` may override any subset of
@@ -127,8 +151,9 @@ declare function gradeSession(m: SessionMetrics, bands?: Partial<GradeBands>): G
 //#region src/trend.d.ts
 /**
  * Format one dimension's numeric change (from {@link DimensionDelta.change})
- * as a signed human-readable string — percentage points for Reliability, raw
- * metric units for the rest. Zero rounds to `±0.0` instead of a fake sign.
+ * as a signed human-readable string — percentage points for the two rate
+ * dimensions (Reliability, Evidence order), raw metric units for the rest.
+ * Zero rounds to `±0.0` instead of a fake sign.
  */
 declare function formatDimensionChange(dimension: DimensionDelta['dimension'], change: number): string;
 /** Compare two sessions dimension by dimension. */
@@ -363,7 +388,7 @@ declare function executeEvalBaseline(ctx: Context, invocation: CommandInvocation
  *
  * @module dsh-session-eval/version
  */
-declare const VERSION = "0.5.0";
+declare const VERSION = "0.6.0";
 //#endregion
 //#region src/index.d.ts
 declare const name = "session-eval";

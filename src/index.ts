@@ -62,7 +62,7 @@ export function apply(ctx: Context, config?: unknown): void {
     function* () {
       yield ctx.commands.register({
         name: 'eval',
-        description: 'Print a deterministic grade card for this session (or another via --id): reliability, re-ask, tool load',
+        description: 'Print a deterministic grade card for this session (or another via --id): reliability, re-ask, tool load, evidence order',
         handler: (invocation) => executeEval(ctx, invocation, undefined, bands),
       })
       yield ctx.commands.register({

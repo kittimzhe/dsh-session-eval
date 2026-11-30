@@ -42,11 +42,12 @@ bundle 覆盖层会挂上 `/eval`、`/eval-diff`、`/eval-history`、`/eval-base
 ```
 
 ```text
-Session eval — a1b2c3d4… (dsh-session-eval v0.4.3)
+Session eval — a1b2c3d4… (dsh-session-eval v0.6.0)
 Overall: A
-  Reliability   A    2/87 tool results errored (2.3%)
-  Re-ask        A    1 re-ask signal(s) over 23 turns (0.4/10 turns)
-  Tool load     B    3.8 tool calls per turn
+  Reliability    A    2/87 tool results errored (2.3%)
+  Re-ask         A    1 re-ask signal(s) over 23 turns (0.4/10 turns)
+  Tool load      B    3.8 tool calls per turn
+  Evidence order A    1/18 turns answered before evidence (5.6%)
 Notes:
   • Wall time 41.2 min over 23 turns.
 ```
@@ -146,9 +147,10 @@ recall "resume template font"
 ```yaml
 session-eval:
   gradeBands:
-    reliability: [4, 8, 15, 30]   # 工具错误率百分比
-    reask: [0, 2, 4, 8]           # 每 10 个用户轮次的纠错次数
-    toolLoad: [0.1, 0.5, 8, 20]   # 每轮工具调用数：[lowC, lowB, highC, highD]
+    reliability: [4, 8, 15, 30]     # 工具错误率百分比
+    reask: [0, 2, 4, 8]             # 每 10 个用户轮次的纠错次数
+    toolLoad: [0.1, 0.5, 8, 20]     # 每轮工具调用数：[lowC, lowB, highC, highD]
+    evidenceOrder: [10, 30, 50, 70] # 先答后查轮次占比百分比
 ```
 
 可只覆盖部分维度；未列出的保持文档默认值。未知键、元素个数不对、非数字、负数或非升序，都会在插件加载时以可读错误快速失败——绝不会对着没人选过的阈值评级。
@@ -160,12 +162,31 @@ session-eval:
 | Reliability | 工具错误率 | ≤5% | ≤10% | ≤20% | ≤35% | >35% |
 | Re-ask | 每 10 轮纠正信号¹ | 0 | ≤1 | ≤2 | ≤4 | >4 |
 | Tool load | 每轮工具调用 | 0.5–8 | 0.1–0.5 | <0.1 或 8–20 | >20 | — |
+| Evidence order | 先答后查轮次占比² | ≤10% | ≤30% | ≤50% | ≤70% | >70% |
 
 ¹ 纠正信号 = 连续用户消息中多出的那条（agent 还没回复用户就重问）——"第一次没做对"的行为学代理指标。
 
+² 见 [为什么只看答案不够](#为什么只看答案不够)。
+
 总评 = 最差维度（保守设计）。阈值是 [`src/grade.ts`](src/grade.ts) 中的常量；可配置化在路线图上（见 issue）。
 
-Diff 判定带噪声带（错误率 ±2pp、Re-ask ±0.5、工具负载 ±1），微小抖动不会误报回归。
+Diff 判定带噪声带（错误率 ±2pp、Re-ask ±0.5、工具负载 ±1、Evidence order ±10pp），微小抖动不会误报回归。
+
+## 为什么只看答案不够
+
+一个会话可以**走错路径却给出正确终答**：模型先开口回答，再去取恰好佐证它的证据。Reliability、Re-ask、Tool load 都是聚合统计——只看工具流量"有多少"，从来看"发生在答案之前还是之后"。轮次数、工具数、错误率、终答完全相同的两个会话，答案是否有据可依仍可能天差地别。
+
+Evidence order 度量的正是这一点，纯确定性：
+
+- *轮次* = 一条用户消息到下一条之间的全部事件。
+- *证据轮* = 轮内至少有一条 assistant 消息且至少一条**非错误** tool result——没有工具的轮无法判断，出错的结果证明不了任何事。
+- *答案消息* = 该轮可见文本最长的 assistant 消息（平局取较后者，因为终答倾向出现在后面）。"让我查一下"之类的插话天然更短，不会盖住真正的回答。
+- 答案消息早于该轮首条非错误 tool result 时，该轮计入"先答后查"——agent 在看证据之前就下了结论。
+- adapter 读不懂的 assistant 内容的轮次被排除并记 note，绝不瞎猜。
+
+默认阈值故意宽松（>70% 才 E），因为"先猜后验"有合法场景——用户可能主动要求先给假设再验证。工作流明确禁止时，在配置里收紧 `evidenceOrder`。
+
+这与 [agent-inspect](https://github.com/rajudandigam/agent-inspect) 为 TypeScript agent 提供的插桩式轨迹检查同属一类——包括其 [`broken-agent-debugging` starter](https://github.com/rajudandigam/agent-inspect/tree/main/examples/starters/broken-agent-debugging) 的同答案/错路径 fixture 和类型化步骤顺序关系（[e65e944](https://github.com/rajudandigam/agent-inspect/commit/e65e94452fe784908565144b95c63366bfca96f6)、[d9ab3e9](https://github.com/rajudandigam/agent-inspect/commit/d9ab3e981ba1cbac635924b8f9585469a20ece47)），本维度与之同构。区别在于：**无需插桩**——直接对已存在的会话日志做事后计算，昨天的会话今天就能补评路径纪律。
 
 ## 确定性保证
 
