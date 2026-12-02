@@ -163,7 +163,7 @@ All grades derive from four deterministic metrics. `n/a` when the session lacks 
 |---|---|---|---|---|---|---|
 | Reliability | tool error rate | ≤5% | ≤10% | ≤20% | ≤35% | >35% |
 | Re-ask | corrections per 10 turns¹ | 0 | ≤1 | ≤2 | ≤4 | >4 |
-| Tool load | tool calls per turn | 0.5–8 | 0.1–0.5 or just above 8 | <0.1 or 8–20 | >20 | — |
+| Tool load | tool calls per turn | 0.5–8 | 0.1–0.5 | <0.1 or 8–20 | >20 | — |
 | Evidence order | answered-before-evidence rate² | ≤10% | ≤30% | ≤50% | ≤70% | >70% |
 
 ¹ A *correction signal* is each extra user message inside a consecutive-user run — the human re-asking before any assistant reply, a behavioral proxy for "the agent didn't get it right the first time."
