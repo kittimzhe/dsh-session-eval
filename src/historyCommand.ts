@@ -6,6 +6,10 @@
  * `ctx.sessionQuery.listSessions()`, same seam as `/archive` in
  * dsh-session-export) and answers "is the trend improving?" out of the box.
  *
+ * `--out` persists the report: Markdown (the fenced terminal card) or JSON
+ * payload as before, plus a `.csv` path that writes the one-row-per-session
+ * history matrix (see {@link renderHistoryCsv}) for spreadsheets and pandas.
+ *
  * @module dsh-session-eval/historyCommand
  */
 import { writeFile } from 'node:fs/promises'
@@ -117,6 +121,61 @@ function gradeIndex(grade: string): number {
   return index === -1 ? GRADE_ORDER.length : index
 }
 
+/** CSV columns of the `--out <path.csv>` history matrix (stable interop surface). */
+const HISTORY_CSV_COLUMNS: readonly string[] = [
+  'sessionId',
+  'at',
+  'overall',
+  'reliability',
+  'reask',
+  'toolLoad',
+  'evidenceOrder',
+  'toolErrorRate',
+  'correctionRate',
+  'toolLoadValue',
+  'answerBeforeEvidenceRate',
+]
+
+/** Quote one CSV cell per RFC 4180: only when it carries a comma, quote, or newline. */
+function csvCell(value: string): string {
+  if (/[",\r\n]/.test(value)) return `"${value.replaceAll('"', '""')}"`
+  return value
+}
+
+/**
+ * Render a history report as a CSV matrix: one row per session, header row
+ * first, so spreadsheets and `pandas.read_csv` consume it directly. The
+ * letter columns (`overall` … `evidenceOrder`) carry grades ('A'–'E',
+ * 'n/a'); the numeric columns carry the raw metric values — the two rates
+ * as 0–1 fractions, `correctionRate` per 10 user turns, `toolLoadValue`
+ * calls per turn (named `…Value` because the bare `toolLoad` name is
+ * already the grade-letter column). `at` is the session creation time as
+ * ISO-8601 UTC, empty when the header carried none.
+ */
+export function renderHistoryCsv(report: HistoryReport): string {
+  const rows: string[][] = [[...HISTORY_CSV_COLUMNS]]
+  for (const entry of report.entries) {
+    const grade = (dimension: string): string => {
+      const found = entry.card.dimensions.find((d) => d.dimension === dimension)
+      return String(found?.grade ?? 'n/a')
+    }
+    rows.push([
+      entry.sessionId,
+      entry.createdAt === null ? '' : new Date(entry.createdAt).toISOString(),
+      String(entry.card.overall),
+      grade('Reliability'),
+      grade('Re-ask'),
+      grade('Tool load'),
+      grade('Evidence order'),
+      String(entry.metrics.toolErrorRate),
+      String(entry.metrics.correctionRate),
+      String(entry.metrics.toolLoad),
+      String(entry.metrics.answerBeforeEvidenceRate),
+    ])
+  }
+  return rows.map((row) => row.map(csvCell).join(',')).join('\n')
+}
+
 /** Render a history report as terminal text. */
 export function renderHistory(report: HistoryReport): string {
   const lines: string[] = []
@@ -214,7 +273,14 @@ export async function executeEvalHistory(
   if (parsed.out !== undefined) {
     const path = resolve(typeof ownCwd === 'string' ? ownCwd : process.cwd(), parsed.out)
     try {
-      const output = parsed.json ? text : `\`\`\`text\n${text}\n\`\`\``
+      // A .csv path selects the CSV matrix regardless of --json (which still
+      // governs the terminal output); every other path keeps the historical
+      // behavior — the JSON payload with --json, the fenced text card without.
+      const output = /\.csv$/i.test(path)
+        ? renderHistoryCsv(report)
+        : parsed.json
+          ? text
+          : `\`\`\`text\n${text}\n\`\`\``
       await writeFile(path, `${output}\n`, 'utf8')
     } catch (error) {
       return { kind: 'error', text: `Could not write history report to ${path}: ${error instanceof Error ? error.message : String(error)}` }

@@ -11,6 +11,7 @@ Start here before your first PR. / 第一次 PR 前先看这张表。
 | [`src/grade.ts`](src/grade.ts) — thresholds, grade cards / 阈值与等级卡 | Threshold values and their tests / 阈值取值与对应测试 |
 | [`src/metrics.ts`](src/metrics.ts) — metric extraction / 指标提取 | Noise band adjustments with fixtures / 用夹具调噪声带 |
 | [`src/trend.ts`](src/trend.ts) — `/eval-history` trend logic / 趋势逻辑 | `/eval-history` filter options and tests / `/eval-history` 过滤参数与测试 |
+| [`src/attach.ts`](src/attach.ts) — `--attach` artifact discovery & atomic companion writes / `--attach` 产物定位与原子伴生写入 | Artifact filename predicates and their tests / 产物文件名匹配规则与对应测试 |
 
 [Issues labeled `good first issue`](https://github.com/kittimzhe/dsh-session-eval/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) name the file to change, the definition of done, and the test to add. / 带 `good first issue` 标签的 issue 会写明改哪个文件、怎样算做完、要补什么测试。
 

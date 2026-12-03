@@ -5,6 +5,12 @@
  * dsh-session-export, so any persistence backend works. All grading is
  * deterministic (fixed thresholds, documented in the README); no LLM judges.
  *
+ * A single grading pass can leave the terminal: `--out <path>` writes it to
+ * disk (.json / .md / .jsonl by extension — the jsonl line uses the baseline
+ * record schema, the stable interop contract), and `--attach` writes a
+ * companion grade card next to the session's newest dsh-transcripts artifact
+ * (see ./attach.ts).
+ *
  * @module dsh-session-eval/evalCommand
  */
 import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
@@ -13,12 +19,17 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { adaptEvents, computeMetrics, zeroProjectionNote } from './metrics.ts'
 import { loadReportArtifact, type ReadFile } from './artifact.ts'
 import { readFileSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
+import { extname, join, resolve } from 'node:path'
 import { gradeSession, type GradeBands } from './grade.ts'
 import { compareSessions } from './trend.ts'
+import { bandsFingerprint, buildBaselineRecord, effectiveBands, type BaselineRecord } from './baseline.ts'
+import { artifactId8, findLatestExportArtifact, gradeCompanionPath, nodeAttachIo, TRANSCRIPTS_DIR, writeGradeCompanion, type AttachIo } from './attach.ts'
 import type { GradeCard, TrendReport } from './types.ts'
 import { VERSION } from './version.ts'
 
-export const EVAL_USAGE = 'Usage: /eval [--id <sessionId>] [--report <bundle-or-archive.zip>] [--json]'
+export const EVAL_USAGE =
+  'Usage: /eval [--id <sessionId>] [--report <bundle-or-archive.zip>] [--json] [--out <path.(json|md|jsonl)>] [--attach]'
 export const EVAL_DIFF_USAGE = 'Usage: /eval-diff <beforeSessionId> <afterSessionId> [--json]'
 
 export function id8(sessionId: string): string {
@@ -30,6 +41,10 @@ export interface EvalArgs {
   readonly sessionId?: string
   readonly report?: string
   readonly json?: boolean
+  /** Write the grade to a file; the extension (.json/.md/.jsonl) picks the format. */
+  readonly out?: string
+  /** Write a companion grade card next to the session's newest dsh-transcripts artifact. */
+  readonly attach?: boolean
 }
 
 /** Args for /eval-diff. */
@@ -39,12 +54,21 @@ export interface EvalDiffArgs {
   readonly json?: boolean
 }
 
+/** The --out file format a path selects by extension; null when unsupported. */
+function evalOutFormat(path: string): 'json' | 'md' | 'jsonl' | null {
+  const ext = extname(path).toLowerCase()
+  if (ext === '.json') return 'json'
+  if (ext === '.md') return 'md'
+  if (ext === '.jsonl') return 'jsonl'
+  return null
+}
+
 /** Parse /eval input; returns args or a usage-error string. */
 export function parseEvalArgs(rawInput: string): EvalArgs | string {
   const trimmed = rawInput.trim()
   if (trimmed.length === 0) return {}
   const tokens = trimmed.split(/\s+/)
-  const args: { sessionId?: string; report?: string; json?: boolean } = {}
+  const args: { sessionId?: string; report?: string; json?: boolean; out?: string; attach?: boolean } = {}
   let i = 0
   while (i < tokens.length) {
     const token = tokens[i]
@@ -65,6 +89,21 @@ export function parseEvalArgs(rawInput: string): EvalArgs | string {
       i += 2
       continue
     }
+    if (token === '--out') {
+      const value = tokens[i + 1]
+      if (value === undefined || value.startsWith('--')) return `--out requires a path value.\n${EVAL_USAGE}`
+      if (args.out !== undefined) return `--out may be given only once.\n${EVAL_USAGE}`
+      if (evalOutFormat(value) === null) return `--out requires a path ending in .json, .md, or .jsonl.\n${EVAL_USAGE}`
+      args.out = value
+      i += 2
+      continue
+    }
+    if (token === '--attach') {
+      if (args.attach === true) return `--attach may be given only once.\n${EVAL_USAGE}`
+      args.attach = true
+      i += 1
+      continue
+    }
     if (token === '--json') {
       if (args.json === true) return `--json may be given only once.\n${EVAL_USAGE}`
       args.json = true
@@ -75,6 +114,11 @@ export function parseEvalArgs(rawInput: string): EvalArgs | string {
   }
   if (args.sessionId !== undefined && args.report !== undefined) {
     return `--id and --report are mutually exclusive.\n${EVAL_USAGE}`
+  }
+  if (args.attach === true && args.report !== undefined) {
+    // Attach locates artifacts via the graded session's own cwd, which only
+    // the session store can tell — an artifact grade has no session header.
+    return `--attach and --report are mutually exclusive.\n${EVAL_USAGE}`
   }
   return args
 }
@@ -133,7 +177,7 @@ export function renderTrend(report: TrendReport, generator: string): string {
  */
 interface SessionLog {
   readonly events: readonly unknown[]
-  readonly session?: { readonly version?: unknown }
+  readonly session?: { readonly version?: unknown; readonly cwd?: unknown }
 }
 
 interface QuerySeam {
@@ -158,6 +202,51 @@ async function readLog(ctx: Context, seam: QuerySeam, sessionIdRaw: string): Pro
   }
 }
 
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** The workspace path-style flags resolve against: the session header cwd, else the process cwd. */
+function invocationCwd(invocation: CommandInvocation): string {
+  const cwd = (invocation.agent.session as { header?: { cwd?: unknown } }).header?.cwd
+  return typeof cwd === 'string' ? cwd : process.cwd()
+}
+
+/** What one /eval grading pass can persist: the two terminal renderings plus the interop record. */
+interface EvalOutPayload {
+  /** The exact `--json` object text (no trailing newline). */
+  readonly jsonText: string
+  /** The text-card rendering (what the terminal shows without --json). */
+  readonly displayText: string
+  /** The baseline-schema record the .jsonl line serializes. */
+  readonly record: BaselineRecord
+}
+
+/**
+ * Write one grading pass to the --out path — behavior mirrors
+ * /eval-history --out: relative paths resolve against the session cwd,
+ * parent directories must already exist, existing files are overwritten,
+ * and failures come back as an error string instead of throwing.
+ */
+async function writeEvalOut(cwd: string, out: string | undefined, payload: EvalOutPayload): Promise<string | null> {
+  if (out === undefined) return null
+  const path = resolve(cwd, out)
+  const format = evalOutFormat(path)
+  if (format === null) return `--out requires a path ending in .json, .md, or .jsonl.\n${EVAL_USAGE}`
+  const content =
+    format === 'json'
+      ? `${payload.jsonText}\n`
+      : format === 'md'
+        ? `\`\`\`text\n${payload.displayText}\n\`\`\`\n`
+        : `${JSON.stringify(payload.record)}\n`
+  try {
+    await writeFile(path, content, 'utf8')
+  } catch (error) {
+    return `Could not write eval report to ${path}: ${message(error)}`
+  }
+  return null
+}
+
 /** Execute /eval against the session-query seam or an exported artifact. */
 export async function executeEval(
   ctx: Context,
@@ -165,9 +254,13 @@ export async function executeEval(
   seam: QuerySeam = (ctx as unknown as { sessionQuery: QuerySeam }).sessionQuery,
   bands: Partial<GradeBands> = {},
   readFile: ReadFile = (path) => readFileSync(path),
+  attachIo: AttachIo = nodeAttachIo,
 ): Promise<CommandResult> {
   const parsed = parseEvalArgs(invocation.rawInput)
   if (typeof parsed === 'string') return { kind: 'error', text: parsed }
+
+  const generator = `dsh-session-eval v${VERSION}`
+  const effective = effectiveBands(bands)
 
   if (parsed.report !== undefined) {
     // Evidence handoff: grade the raw JSONL inside a bundle or archive ZIP —
@@ -181,10 +274,13 @@ export async function executeEval(
     const drift = zeroProjectionNote(artifact.events)
     const graded = gradeSession(metrics, bands)
     const card = drift === null ? graded : { ...graded, notes: [...graded.notes, drift] }
-    if (parsed.json === true) {
-      return { kind: 'success', text: JSON.stringify({ generator: 'dsh-session-eval v' + VERSION, sessionFormatVersion: null, source: note, metrics, card }, null, 2) }
-    }
-    return { kind: 'success', text: `${renderCard(card, 'dsh-session-eval v' + VERSION)}\n(${note})` }
+    const displayText = `${renderCard(card, generator)}\n(${note})`
+    const jsonText = JSON.stringify({ generator, sessionFormatVersion: null, source: note, metrics, card }, null, 2)
+    const record = buildBaselineRecord({ sessionId: artifact.sessionId, sessionFormatVersion: null, metrics, card, bands: effective, source: 'out' })
+    const outError = await writeEvalOut(invocationCwd(invocation), parsed.out, { jsonText, displayText, record })
+    if (outError !== null) return { kind: 'error', text: outError }
+    if (parsed.json === true) return { kind: 'success', text: jsonText }
+    return { kind: 'success', text: displayText }
   }
 
   const sessionIdRaw = parsed.sessionId ?? String(invocation.agent.session.id)
@@ -195,14 +291,58 @@ export async function executeEval(
   const drift = zeroProjectionNote(log.events)
   const graded = gradeSession(metrics, bands)
   const card = drift === null ? graded : { ...graded, notes: [...graded.notes, drift] }
+  const formatVersion = readFormatVersion(log)
+  const displayText = renderCard(card, generator)
+  // The .json file keeps the stable four-field object; the attach outcome is
+  // terminal chatter, never part of the on-disk schema.
+  const jsonText = JSON.stringify({ generator, sessionFormatVersion: formatVersion, metrics, card }, null, 2)
+  const record = buildBaselineRecord({ sessionId: sessionIdRaw, sessionFormatVersion: formatVersion, metrics, card, bands: effective, source: 'out' })
 
-  if (parsed.json === true) {
-    return {
-      kind: 'success',
-      text: JSON.stringify({ generator: 'dsh-session-eval v' + VERSION, sessionFormatVersion: readFormatVersion(log), metrics, card }, null, 2),
+  const outError = await writeEvalOut(invocationCwd(invocation), parsed.out, { jsonText, displayText, record })
+  if (outError !== null) return { kind: 'error', text: outError }
+
+  let attachPath: string | null = null
+  let attachNote: string | null = null
+  if (parsed.attach === true) {
+    // The graded session's own cwd is where dsh-session-export wrote its
+    // artifacts (log.session.cwd from the header); the invocation cwd is
+    // the fallback for seams that carry no header.
+    const sessionCwd = typeof log.session?.cwd === 'string' ? log.session.cwd : invocationCwd(invocation)
+    const transcriptsDir = join(sessionCwd, TRANSCRIPTS_DIR)
+    let artifactPath: string | null
+    try {
+      artifactPath = await findLatestExportArtifact(transcriptsDir, sessionIdRaw, attachIo)
+    } catch (error) {
+      return { kind: 'error', text: `Could not scan ${transcriptsDir}: ${message(error)}` }
+    }
+    if (artifactPath === null) {
+      attachNote = `no dsh-session-export artifact found for session ${artifactId8(sessionIdRaw)}; run /transcript first — the grade card was printed above`
+    } else {
+      const payload = {
+        generator,
+        sessionFormatVersion: formatVersion,
+        sessionId: sessionIdRaw,
+        metrics,
+        card,
+        bandsFingerprint: bandsFingerprint(effective),
+        at: new Date().toISOString(),
+      }
+      try {
+        attachPath = await writeGradeCompanion(artifactPath, payload, attachIo)
+      } catch (error) {
+        return { kind: 'error', text: `Could not write grade companion to ${gradeCompanionPath(artifactPath)}: ${message(error)}` }
+      }
+      attachNote = `Grade companion written → ${attachPath}`
     }
   }
-  return { kind: 'success', text: renderCard(card, 'dsh-session-eval v' + VERSION) }
+
+  if (parsed.json === true) {
+    const body = parsed.attach === true
+      ? { generator, sessionFormatVersion: formatVersion, metrics, card, attach: attachPath }
+      : { generator, sessionFormatVersion: formatVersion, metrics, card }
+    return { kind: 'success', text: JSON.stringify(body, null, 2) }
+  }
+  return { kind: 'success', text: attachNote === null ? displayText : `${displayText}\n${attachNote}` }
 }
 
 /** Execute /eval-diff against the session-query seam. */

@@ -49,9 +49,14 @@ export const nodeBaselineIo: BaselineIo = {
   unlink: (path) => unlink(path),
 }
 
+/** Which command wrote a record: `set` (/eval-baseline) or `out` (/eval --out … .jsonl). */
+export type BaselineSource = 'set' | 'out'
+
 /**
  * One persisted baseline record: the full grade card of the moment, plus the
  * version stamps a later `/eval-baseline compare` checks before trusting it.
+ * This is also the interop schema `/eval --out <path>.jsonl` writes — one
+ * line per grading pass, readable by the same loader.
  */
 export interface BaselineRecord {
   /** ISO timestamp of when the record was written. */
@@ -69,7 +74,7 @@ export interface BaselineRecord {
   /** Fingerprint of the grade bands that produced this record's grades. */
   readonly bandsFingerprint: string
   /** Which command wrote the record. */
-  readonly source: 'set'
+  readonly source: BaselineSource
 }
 
 /** What `loadBaselineRecords` found in the store. */
@@ -111,6 +116,8 @@ export function buildBaselineRecord(input: {
   /** The effective (fully merged) grade bands used for this card. */
   readonly bands: GradeBands
   readonly at?: string
+  /** Which command wrote the record; defaults to `set`. */
+  readonly source?: BaselineSource
 }): BaselineRecord {
   return {
     at: input.at ?? new Date().toISOString(),
@@ -120,7 +127,7 @@ export function buildBaselineRecord(input: {
     metrics: input.metrics,
     card: input.card,
     bandsFingerprint: bandsFingerprint(input.bands),
-    source: 'set',
+    source: input.source ?? 'set',
   }
 }
 
@@ -199,7 +206,9 @@ export async function loadBaselineRecords(path: string, io: BaselineIo = nodeBas
       metrics: parsed.metrics as SessionMetrics,
       card: parsed.card as GradeCard,
       bandsFingerprint: typeof raw.bandsFingerprint === 'string' ? raw.bandsFingerprint : '',
-      source: 'set',
+      // Only the two known writers are preserved; anything else degrades to
+      // 'set' so a hand-edited line still loads.
+      source: raw.source === 'out' ? 'out' : 'set',
     })
   }
   return { exists: true, records, badLines }

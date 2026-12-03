@@ -96,6 +96,58 @@ recall "resume template font"
 - **零投影警告**：原始日志非空但没有任何事件投影进评测词表时，卡片会明说——*"Projected 0 events from a non-empty log; session format may have drifted from what this version understands"*——而不是默默评出全零。
 - **跨版本对比警告**：当记录中的生成器版本、阈值指纹或会话格式版本与当前运行不一致时，`/eval-baseline compare` 在给出结论前先打印 *"baseline recorded under …, current …; comparison crosses versions"*——对比照常进行，但你不会误以为这是一次同类同版的对比。
 
+## 互操作与导出
+
+等级可以以三种形态离开终端。`/eval --out <path>` 把单次评级落盘——扩展名决定格式，终端输出不变（仍是文本卡，或 `--json` 时的 JSON）：
+
+| 扩展名 | 文件内容 |
+|---|---|
+| `.json` | 与 `--json` 完全相同的对象——`generator`、`sessionFormatVersion`、`metrics`、`card` |
+| `.md` | 文本等级卡的 fenced Markdown 块，风格与 `/eval-history --out … .md` 一致 |
+| `.jsonl` | 一行 baseline-record 同 schema 的记录——稳定的互操作契约，字段见下 |
+
+`.jsonl` 是对外承诺：这一行与 `/eval-baseline set` 追加到 `<cwd>/.dsh-evals/baseline.jsonl` 的记录逐字段同构，导出的行可以并入 store、用同一个读取器读回，任何能读 JSON lines 的工具都能直接解析。
+
+| 字段 | 含义 |
+|---|---|
+| `at` | 本次评级时刻，ISO-8601 时间戳 |
+| `sessionId` | 被评级的会话 |
+| `generator` | `dsh-session-eval v<版本>`——记录的写入者 |
+| `sessionFormatVersion` | 会话 header 格式版本，拿不到时为 `null`（`--report` 评级恒为 null） |
+| `metrics` | 完整的确定性指标对象 |
+| `card` | 完整等级卡——Overall、每个维度、notes |
+| `bandsFingerprint` | 版本 + 生效等级阈值的 sha256 指纹（16 位十六进制） |
+| `source` | `/eval --out` 写的行是 `"out"`，`/eval-baseline set` 写的是 `"set"` |
+
+不支持的扩展名在评级开始前即被拒绝；相对路径基于当前会话工作目录解析；父目录必须已存在；已存在的文件会被覆盖——全部沿用 `/eval-history --out` 一直以来的规则。`--out` 可与 `--id`、`--report`、`--json`、`--attach` 组合。
+
+`/eval --attach` 在磁盘上闭环。评级完成后（当前会话，或 `--id` 指定的会话），定位该会话自己 `<cwd>/dsh-transcripts/` 里最新的 dsh-session-export 产物——`transcript-<id8>-YYYYMMDD-HHMMSS.(md|json|html)` 或 `bundle-<id8>-YYYYMMDD-HHMMSS.zip`，时间戳 slug 最新者胜出——并在其旁边原子地写入伴生文件 `<产物>.grade.json`（临时文件 + rename，读者永远不会看到半张卡）。伴生文件携带 `generator`、`sessionFormatVersion`、`sessionId`、`metrics`、`card`、`bandsFingerprint`、`at`：证据报告与等级卡并排躺在 `dsh-transcripts/` 里。会话从未导出过时，评级照常完成，输出会提示先跑 `/transcript` 而不是报错。`--attach` 可与 `--id`、`--out`、`--json` 组合（JSON 模式以 `attach` 字段回报伴生文件路径）；不能与 `--report` 组合——产物评分没有会话 header 可定位工作区。
+
+`/eval-history --out <path.csv>` 把历史写成 CSV 矩阵——一行一会话、UTF-8、RFC-4180 转义（逗号、引号、换行）、恒有 header 行——电子表格与 `pandas.read_csv` 直接可用：
+
+| 列 | 内容 |
+|---|---|
+| `sessionId` | 会话 id |
+| `at` | 会话创建时间，ISO-8601 UTC（未知时为空） |
+| `overall`、`reliability`、`reask`、`toolLoad`、`evidenceOrder` | 档位字母——`A`–`E` 或 `n/a` |
+| `toolErrorRate` | 工具错误率，0–1 小数 |
+| `correctionRate` | 每 10 个用户轮次的纠正信号数 |
+| `toolLoadValue` | 每轮工具调用数（`toolLoad` 的*数值*；裸名已是档位列） |
+| `answerBeforeEvidenceRate` | 先答后查轮次占比，0–1 小数 |
+
+`.csv` 路径无论是否 `--json` 都输出矩阵（`--json` 仍只决定终端输出）。`/eval-diff` 刻意不加 `--out`：其结论是拿来当场读的，是否固化另做设计（随时可以复制 `--json` 输出）。
+
+### 在评测工具版图中的位置
+
+| | [deepeval](https://github.com/confident-ai/deepeval) | [promptfoo](https://www.promptfoo.dev/) | [Inspect](https://inspect.aisi.org.uk/) | `dsh-session-eval` |
+|---|---|---|---|---|
+| 评什么 | 作者编写的测试用例/数据集 | prompt×provider 矩阵（自编用例） | 构造的任务：数据集、agent、scorer | 已经发生的真实会话 |
+| 准备成本 | 编写用例、选指标 | 编写 prompt、变量、断言 | 编写 task、solver、scorer、沙箱 | 零——直接读存量日志 |
+| 裁判 | 以 LLM-as-judge 为主 | 确定性断言，可选模型评分 | 模型评分与程序化 scorer | 固定阈值，确定性 |
+| 擅长 | 上线前对 LLM 应用做单元测试 | 上线前比较 prompt/模型 | 上线前能力与 agent 评测 | 真实工作的回溯式回归追踪 |
+
+一句话：它们跑的是作者构造的用例、在部署之前；本插件回看的是已经跑过的真实会话——零边际成本、零编写、永远可复现。工具互补：基准套件抓你预测到的，这里抓实际发生的。
+
 ## 贡献
 
 - **本地开发**：`npm ci && npm run typecheck && npm test && npm run bundle`（Node 20 或 22）。
@@ -122,11 +174,14 @@ recall "resume template font"
 | `/eval --id <会话ID>` | 指定会话 |
 | `/eval --report <bundle-or-archive.zip>` | 从导出产物评分（会话从存储中删除后依然可评） |
 | `/eval --json` | 机器可读指标 + 等级卡，含 `sessionFormatVersion` |
+| `/eval --out <path.(json\|md\|jsonl)>` | 评级落盘——JSON 对象 / Markdown 卡 / 一行 jsonl 记录；终端输出不变 |
+| `/eval --attach` | 同时在会话最新的 `dsh-transcripts` 产物旁写伴生等级卡 |
 | `/eval-diff <前ID> <后ID>` | 回归对比（带噪声带） |
 | `/eval-diff … --json` | 机器可读趋势报告 |
 | `/eval-history [N]` | 本工作区最近 N 个会话成绩单 + 首末趋势 |
 | `/eval-history … --json` | 机器可读历史报告 |
 | `/eval-history --since 7d` | 只评窗口内有活动的会话（也支持 `24h`、`30d`） |
+| `/eval-history --out report.csv` | 历史矩阵写为 CSV——一行一会话，档位 + 关键指标（见[互操作与导出](#互操作与导出)） |
 | `/eval-baseline set [--id <会话ID>]` | 把当前（或指定）会话的等级卡存为本工作区基线 |
 | `/eval-baseline compare [--id <会话ID>]` | 当前（或指定）会话与最新基线对比，输出带符号差值 |
 | `/eval-baseline list [N]` | 倒序列出最近 N 条基线记录（默认 5） |
@@ -134,7 +189,7 @@ recall "resume template font"
 
 `--since` 按**最新活动时间**过滤，而非创建时间：很久前打开但一小时前还活跃的会话留在窗口内；刚创建但一直沉默的会被排除。`--since 7d` 下趋势对比的是窗口内首末两个会话；窗口为空时打印明确提示而不是崩溃。不加该参数时行为与从前完全一致（最近 N 个）。
 
-使用 `/eval-history --out report.md` 将终端卡片保存为 Markdown，添加 `--json` 则保存 JSON。相对路径基于当前会话工作目录（缺失时使用进程工作目录）。父目录必须已存在；写入失败会返回错误，不会创建目录。已存在的输出文件会被覆盖。
+使用 `/eval-history --out report.md` 将终端卡片保存为 Markdown，添加 `--json` 则保存 JSON，`.csv` 路径则保存一行一会话的矩阵（列说明见[互操作与导出](#互操作与导出)）。相对路径基于当前会话工作目录（缺失时使用进程工作目录）。父目录必须已存在；写入失败会返回错误，不会创建目录。已存在的输出文件会被覆盖。
 
 `/eval-history` 通过与 `/archive` 相同的 `sessionQuery` 接缝自动找到会话（按当前工作区 `cwd` 过滤），逐个评级，并把首尾两个会话做趋势对比——不用再手动挑 id。已经知道两个关键 id 时用 `/eval-diff`。
 

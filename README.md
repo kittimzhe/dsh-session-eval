@@ -96,6 +96,58 @@ Three guardrails keep the numbers honest:
 - **Zero-projection warning**: when a raw log has events but none of them project into the evaluation vocabulary, the card says so — *"Projected 0 events from a non-empty log; session format may have drifted from what this version understands"* — instead of silently grading zeros.
 - **Cross-version comparison warning**: `/eval-baseline compare` prints *"baseline recorded under …, current …; comparison crosses versions"* before its verdict whenever the recorded generator version, bands fingerprint, or session format version differs from the current run — the comparison still runs, but you can't mistake it for an apples-to-apples one.
 
+## Interop & export
+
+A grade can leave the terminal in three shapes. `/eval --out <path>` persists a single grading pass — the extension picks the format, and the terminal output is unchanged (still the text card, or JSON with `--json`):
+
+| Extension | File content |
+|---|---|
+| `.json` | The exact `--json` object — `generator`, `sessionFormatVersion`, `metrics`, `card` |
+| `.md` | The text grade card in a fenced Markdown block, same style as `/eval-history --out … .md` |
+| `.jsonl` | One line in the baseline-record schema — the stable interop contract, detailed below |
+
+The `.jsonl` line is the promise: it is field-for-field the record `/eval-baseline set` appends to `<cwd>/.dsh-evals/baseline.jsonl`, so exported lines merge into a store, load back through the same reader, and parse with anything that reads JSON lines.
+
+| Field | Meaning |
+|---|---|
+| `at` | ISO-8601 timestamp of the grading pass |
+| `sessionId` | The session that was graded |
+| `generator` | `dsh-session-eval v<version>` — who wrote the record |
+| `sessionFormatVersion` | Session-header format version, `null` when unavailable (always for `--report` grades) |
+| `metrics` | The full deterministic metrics object |
+| `card` | The full grade card — Overall, every dimension, notes |
+| `bandsFingerprint` | sha256 fingerprint (16 hex) of the version + effective grade bands |
+| `source` | `"out"` when `/eval --out` wrote the line, `"set"` when `/eval-baseline set` did |
+
+Unsupported extensions are rejected before grading starts; relative paths resolve against the current session workspace; parent directories must already exist; existing files are overwritten — the same rules `/eval-history --out` has always followed. `--out` combines with `--id`, `--report`, `--json`, and `--attach`.
+
+`/eval --attach` closes the loop on disk. After grading (this session, or another via `--id`), it locates the newest dsh-session-export artifact for that session under its own `<cwd>/dsh-transcripts/` — `transcript-<id8>-YYYYMMDD-HHMMSS.(md|json|html)` or `bundle-<id8>-YYYYMMDD-HHMMSS.zip`, newest timestamp slug wins — and writes a companion `<artifact>.grade.json` beside it, atomically (temp file + rename, so a reader never sees a half-written card). The companion carries `generator`, `sessionFormatVersion`, `sessionId`, `metrics`, `card`, `bandsFingerprint`, `at`: the evidence report and its grade card sit side by side in `dsh-transcripts/`. If the session was never exported, the grade still completes and the output points you at `/transcript` instead of erroring. `--attach` combines with `--id`, `--out`, and `--json` (which reports the companion path as an `attach` field); it cannot combine with `--report`, since an artifact grade carries no session header to locate the workspace.
+
+`/eval-history --out <path.csv>` writes the history as a CSV matrix — one row per session, UTF-8, RFC-4180 quoting (commas, quotes, newlines), header row always present — so spreadsheets and `pandas.read_csv` consume it directly:
+
+| Column | Content |
+|---|---|
+| `sessionId` | Session id |
+| `at` | Session creation time, ISO-8601 UTC (empty when unknown) |
+| `overall`, `reliability`, `reask`, `toolLoad`, `evidenceOrder` | Grade letters — `A`–`E`, or `n/a` |
+| `toolErrorRate` | Tool error rate, fraction 0–1 |
+| `correctionRate` | Correction signals per 10 user turns |
+| `toolLoadValue` | Tool calls per turn (the `toolLoad` *value*; the bare name is already the grade-letter column) |
+| `answerBeforeEvidenceRate` | Answered-before-evidence rate, fraction 0–1 |
+
+A `.csv` path selects the matrix regardless of `--json`, which still governs the terminal output. `/eval-diff` deliberately has no `--out`: its verdicts are for reading now, and persisting them is a separate design call (copying the `--json` output is always available).
+
+### Where this sits among evaluation tools
+
+| | [deepeval](https://github.com/confident-ai/deepeval) | [promptfoo](https://www.promptfoo.dev/) | [Inspect](https://inspect.aisi.org.uk/) | `dsh-session-eval` |
+|---|---|---|---|---|
+| Evaluates | Authored test cases / datasets | Prompt–provider matrices over authored cases | Constructed tasks with datasets, agents, scorers | Real sessions that already happened |
+| Setup cost | Write cases, choose metrics | Write prompts, vars, assertions | Write tasks, solvers, scorers, sandboxes | None — read existing logs |
+| Judge | Mostly LLM-as-a-judge | Deterministic assertions, optional model-graded | Model-based and programmatic scorers | Fixed thresholds, deterministic |
+| Best at | Pre-deploy unit tests for LLM apps | Pre-deploy prompt/model comparison | Pre-deploy capability & agent evals | Retrospective regression tracking over real work |
+
+One line: they run author-constructed cases before you deploy; dsh-session-eval looks back at the sessions you already ran — zero marginal cost, zero authoring, reproducible forever. The tools are complementary: benchmark suites catch what you predicted; this catches what actually happened.
+
 ## Contributing
 
 - **Local dev**: `npm ci && npm run typecheck && npm test && npm run bundle` (Node 20 or 22).
@@ -122,11 +174,14 @@ Both are useful; they don't compete. Benchmarks test what you *predicted*; retro
 | `/eval --id <sessionId>` | Grade a specific session |
 | `/eval --report <bundle-or-archive.zip>` | Grade from an exported artifact (works after the session is gone from the store) |
 | `/eval --json` | Machine-readable metrics + card, with `sessionFormatVersion` |
+| `/eval --out <path.(json\|md\|jsonl)>` | Persist the grade to a file — JSON object, Markdown card, or one jsonl record; terminal output unchanged |
+| `/eval --attach` | Also write a companion grade card next to the session's newest `dsh-transcripts` artifact |
 | `/eval-diff <beforeId> <afterId>` | Regression comparison, noise-tolerant |
 | `/eval-diff … --json` | Machine-readable trend report |
 | `/eval-history [N]` | Grade the last N sessions in this workspace and show the trend |
 | `/eval-history … --json` | Machine-readable history report |
 | `/eval-history --since 7d` | Grade only sessions with activity inside the window (`24h`, `30d` also parse) |
+| `/eval-history --out report.csv` | Write the history matrix as CSV — one row per session, grades + key metrics (see [Interop & export](#interop--export)) |
 | `/eval-baseline set [--id <sessionId>]` | Save the current (or given) session's grade card as this workspace's baseline |
 | `/eval-baseline compare [--id <sessionId>]` | Diff the current (or given) session against the latest baseline, with signed deltas |
 | `/eval-baseline list [N]` | List the last N baseline records, newest first (default 5) |
@@ -134,7 +189,7 @@ Both are useful; they don't compete. Benchmarks test what you *predicted*; retro
 
 `--since` filters by each session's **latest activity**, not its creation time: a session opened long ago but active an hour ago stays in the window; a freshly created but silent one drops out. With `--since 7d` the trend compares the first and last of the in-window set, and an empty window prints a clear message instead of a crash. Without the flag, behavior is exactly as before (last N sessions).
 
-Use `/eval-history --out report.md` to save the terminal card as Markdown, or add `--json` to save the JSON payload. Relative paths resolve against the current session workspace (the process working directory when unavailable). Parent directories must already exist; file errors are reported without creating directories. Existing output files are overwritten.
+Use `/eval-history --out report.md` to save the terminal card as Markdown, add `--json` to save the JSON payload, or use a `.csv` path to save the one-row-per-session matrix (columns detailed in [Interop & export](#interop--export)). Relative paths resolve against the current session workspace (the process working directory when unavailable). Parent directories must already exist; file errors are reported without creating directories. Existing output files are overwritten.
 
 `/eval-history` finds the sessions for you via the same `sessionQuery` seam `/archive` uses (scoped to the current workspace's `cwd`), grades each, and diffs the first against the last. `/eval-diff` remains the tool when you already know the two ids that matter.
 

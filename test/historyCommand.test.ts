@@ -1,8 +1,10 @@
-import { mkdtemp, readFile, rm, access } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, access, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { executeEvalHistory, parseEvalHistoryArgs, renderHistory } from '../src/historyCommand.ts'
+import { executeEvalHistory, parseEvalHistoryArgs, renderHistory, renderHistoryCsv } from '../src/historyCommand.ts'
+import { adaptEvents, computeMetrics } from '../src/metrics.ts'
+import { gradeSession } from '../src/grade.ts'
 import { VERSION } from '../src/version.ts'
 
 const turn = (base: number, error = false) => [
@@ -277,6 +279,122 @@ describe('/eval-history --since (#2)', () => {
       expect(result.text).toContain('last 2')
     } finally {
       vi.useRealTimers()
+    }
+  })
+})
+
+describe('/eval-history --out <path.csv>', () => {
+  const CSV_HEADER =
+    'sessionId,at,overall,reliability,reask,toolLoad,evidenceOrder,toolErrorRate,correctionRate,toolLoadValue,answerBeforeEvidenceRate'
+
+  it('renders the header plus one row per session with grades and metric values', () => {
+    const report = {
+      entries: [
+        {
+          sessionId: 's-first',
+          createdAt: T0,
+          metrics: computeMetrics('s-first', adaptEvents([...turn(1), ...turn(5, true)])),
+          card: gradeSession(computeMetrics('s-first', adaptEvents([...turn(1), ...turn(5, true)]))),
+        },
+        {
+          sessionId: 's-last',
+          createdAt: T0 + 2 * DAY,
+          metrics: computeMetrics('s-last', adaptEvents([...turn(1)])),
+          card: gradeSession(computeMetrics('s-last', adaptEvents([...turn(1)]))),
+        },
+      ],
+      trend: null,
+    }
+    const csv = renderHistoryCsv(report)
+    const lines = csv.split('\n')
+    expect(lines).toHaveLength(3) // header + 2 sessions, no trailing newline here
+    expect(lines[0]).toBe(CSV_HEADER)
+    const first = lines[1]!.split(',')
+    expect(first[0]).toBe('s-first')
+    expect(first[1]).toBe(new Date(T0).toISOString())
+    expect(first[2]).toMatch(/^[AEn/a]+$/) // a grade letter (worst dimension)
+    expect(first[3]).toMatch(/^[A-E]|n\/a$/) // reliability letter
+    // 1 of 2 tool results errored → 0.5; one clean turn → 0/1 = 0
+    expect(first[7]).toBe('0.5')
+    expect(lines[2]!.split(',')[7]).toBe('0')
+    expect(lines[2]!.split(',')[1]).toBe(new Date(T0 + 2 * DAY).toISOString())
+    // Every row carries all 11 columns.
+    for (const line of lines) expect(line.split(',')).toHaveLength(11)
+  })
+
+  it('escapes commas, quotes and newlines per RFC 4180', () => {
+    const metrics = computeMetrics('weird', adaptEvents([...turn(1)]))
+    const report = {
+      entries: [
+        {
+          sessionId: 's,with "quotes"',
+          createdAt: null,
+          metrics,
+          card: gradeSession(metrics),
+        },
+        {
+          sessionId: 's\nwith newline',
+          createdAt: T0,
+          metrics,
+          card: gradeSession(metrics),
+        },
+      ],
+      trend: null,
+    }
+    const csv = renderHistoryCsv(report)
+    const lines = csv.split('\n')
+    expect(lines[0]).toBe(CSV_HEADER)
+    // Commas and quotes wrap in quotes and double the inner quotes; the
+    // whole cell stays one field for any RFC 4180 parser.
+    expect(lines[1]!.startsWith('"s,with ""quotes"""')).toBe(true)
+    // An embedded newline stays inside the quotes — it does not start a new record.
+    expect(csv).toContain('"s\nwith newline",')
+    // null createdAt renders as an empty cell.
+    expect(lines[1]).toContain(',,')
+  })
+
+  it('writes a header-only file for an empty workspace', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'eval-history-'))
+    try {
+      const result = await executeEvalHistory({} as never, invocation(`--out ${join(cwd, 'report.csv')}`, '/empty'), makeSeam([], {}) as never)
+      expect(result.kind).toBe('success')
+      expect(await readFile(join(cwd, 'report.csv'), 'utf8')).toBe(`${CSV_HEADER}\n`)
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
+  })
+
+  it('writes one row per graded session and overwrites an existing file', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'eval-history-'))
+    try {
+      const headers = HEADERS.slice(1).map((header) => ({ ...header, cwd }))
+      await writeFile(join(cwd, 'report.csv'), 'stale\n', 'utf8')
+      const result = await executeEvalHistory({} as never, invocation(`--out ${join(cwd, 'report.csv')}`, cwd), makeSeam(headers, LOGS) as never)
+      expect(result.kind).toBe('success')
+      const csv = await readFile(join(cwd, 'report.csv'), 'utf8')
+      expect(csv.endsWith('\n')).toBe(true)
+      const lines = csv.split('\n').filter((line) => line !== '')
+      expect(lines).toHaveLength(4) // header + 3 workspace sessions
+      expect(lines[0]).toBe(CSV_HEADER)
+      expect(lines[1]!.startsWith('s-first,')).toBe(true)
+      expect(lines[3]!.startsWith('s-last,')).toBe(true)
+      expect(csv).not.toContain('stale')
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
+  })
+
+  it('lets a .csv path win over --json for the file while the terminal stays JSON', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'eval-history-'))
+    try {
+      const headers = HEADERS.slice(1).map((header) => ({ ...header, cwd }))
+      const result = await executeEvalHistory({} as never, invocation(`--json --out ${join(cwd, 'report.csv')}`, cwd), makeSeam(headers, LOGS) as never)
+      expect(result.kind).toBe('success')
+      const parsed = JSON.parse((result as { text: string }).text)
+      expect(parsed.generator).toBe(`dsh-session-eval v${VERSION}`)
+      expect(await readFile(join(cwd, 'report.csv'), 'utf8')).toContain(CSV_HEADER)
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
     }
   })
 })

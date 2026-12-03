@@ -177,9 +177,13 @@ interface BaselineIo {
 }
 /** The default seam over `node:fs/promises`. */
 declare const nodeBaselineIo: BaselineIo;
+/** Which command wrote a record: `set` (/eval-baseline) or `out` (/eval --out … .jsonl). */
+type BaselineSource = 'set' | 'out';
 /**
  * One persisted baseline record: the full grade card of the moment, plus the
  * version stamps a later `/eval-baseline compare` checks before trusting it.
+ * This is also the interop schema `/eval --out <path>.jsonl` writes — one
+ * line per grading pass, readable by the same loader.
  */
 interface BaselineRecord {
   /** ISO timestamp of when the record was written. */
@@ -197,7 +201,7 @@ interface BaselineRecord {
   /** Fingerprint of the grade bands that produced this record's grades. */
   readonly bandsFingerprint: string;
   /** Which command wrote the record. */
-  readonly source: 'set';
+  readonly source: BaselineSource;
 }
 /** What `loadBaselineRecords` found in the store. */
 interface BaselineLoad {
@@ -228,6 +232,8 @@ declare function buildBaselineRecord(input: {
   /** The effective (fully merged) grade bands used for this card. */
   readonly bands: GradeBands;
   readonly at?: string;
+  /** Which command wrote the record; defaults to `set`. */
+  readonly source?: BaselineSource;
 }): BaselineRecord;
 /** Append one record as a single JSON line (creates the directory first). */
 declare function appendBaselineRecord(path: string, record: BaselineRecord, io?: BaselineIo): Promise<void>;
@@ -245,12 +251,63 @@ declare function loadBaselineRecords(path: string, io?: BaselineIo): Promise<Bas
  */
 declare function latestBaseline(records: readonly BaselineRecord[]): BaselineRecord | null;
 //#endregion
+//#region src/attach.d.ts
+/** Directory dsh-session-export writes its artifacts into, inside the session cwd. */
+declare const TRANSCRIPTS_DIR = "dsh-transcripts";
+/** Filesystem seam for attach (injectable for tests). */
+interface AttachIo {
+  /** List the entry names of one directory (ENOENT is handled by the caller). */
+  readonly readdir: (dir: string) => Promise<readonly string[]>;
+  /** Write a fresh file — the temporary half of the atomic write. */
+  readonly writeFile: (path: string, data: string) => Promise<unknown>;
+  /** Atomically move the temporary file onto its final name. */
+  readonly rename: (from: string, to: string) => Promise<unknown>;
+  /** Best-effort cleanup of the temporary file when the rename fails. */
+  readonly unlink: (path: string) => Promise<unknown>;
+}
+/** The default seam over `node:fs/promises`. */
+declare const nodeAttachIo: AttachIo;
+/**
+ * The id token dsh-session-export stamps into artifact filenames: the
+ * session id minus any `session-` prefix, first 8 characters. A local
+ * twin of the exporter's helper — deliberately not imported, so this
+ * plugin takes on no cross-package dependency for one string slice.
+ */
+declare function artifactId8(sessionId: string): string;
+/**
+ * The newest dsh-session-export artifact filename for one session among
+ * `names` (transcripts in `.md`/`.json`/`.html`, bundles in `.zip`), or
+ * null when the session was never exported. Fixed-width digit slugs make
+ * lexicographic order chronological order — no date parsing needed — and
+ * same-second ties (same slug, different extension) break by name so the
+ * pick stays deterministic.
+ */
+declare function latestExportArtifact(names: readonly string[], sessionId: string): string | null;
+/** The companion grade-card path for one artifact: `<artifact>.grade.json`. */
+declare function gradeCompanionPath(artifactPath: string): string;
+/**
+ * Write the grade companion next to an artifact, atomically: serialize
+ * to a hidden temp file in the same directory, then rename it onto the
+ * final name — a reader sees either the old file or the complete new
+ * one, never a half-written card. If the rename fails, the temp file is
+ * unlinked best-effort and the original error propagates. Returns the
+ * companion path.
+ */
+declare function writeGradeCompanion(artifactPath: string, payload: unknown, io?: AttachIo): Promise<string>;
+/**
+ * The newest dsh-session-export artifact path for one session under
+ * `dir` (normally `<session cwd>/dsh-transcripts`), or null when the
+ * session was never exported. A missing directory counts as
+ * never-exported; other read errors propagate to the caller.
+ */
+declare function findLatestExportArtifact(dir: string, sessionId: string, io?: AttachIo): Promise<string | null>;
+//#endregion
 //#region src/artifact.d.ts
 /** Filesystem seam (injectable for tests). */
 type ReadFile = (path: string) => Buffer;
 //#endregion
 //#region src/evalCommand.d.ts
-declare const EVAL_USAGE = "Usage: /eval [--id <sessionId>] [--report <bundle-or-archive.zip>] [--json]";
+declare const EVAL_USAGE = "Usage: /eval [--id <sessionId>] [--report <bundle-or-archive.zip>] [--json] [--out <path.(json|md|jsonl)>] [--attach]";
 declare const EVAL_DIFF_USAGE = "Usage: /eval-diff <beforeSessionId> <afterSessionId> [--json]";
 declare function id8(sessionId: string): string;
 /** Args for /eval. */
@@ -258,6 +315,10 @@ interface EvalArgs {
   readonly sessionId?: string;
   readonly report?: string;
   readonly json?: boolean;
+  /** Write the grade to a file; the extension (.json/.md/.jsonl) picks the format. */
+  readonly out?: string;
+  /** Write a companion grade card next to the session's newest dsh-transcripts artifact. */
+  readonly attach?: boolean;
 }
 /** Args for /eval-diff. */
 interface EvalDiffArgs {
@@ -282,6 +343,7 @@ interface SessionLog {
   readonly events: readonly unknown[];
   readonly session?: {
     readonly version?: unknown;
+    readonly cwd?: unknown;
   };
 }
 interface QuerySeam {
@@ -298,7 +360,7 @@ declare function readFormatVersion(log: {
   };
 }): number | null;
 /** Execute /eval against the session-query seam or an exported artifact. */
-declare function executeEval(ctx: Context, invocation: CommandInvocation, seam?: QuerySeam, bands?: Partial<GradeBands>, readFile?: ReadFile): Promise<CommandResult>;
+declare function executeEval(ctx: Context, invocation: CommandInvocation, seam?: QuerySeam, bands?: Partial<GradeBands>, readFile?: ReadFile, attachIo?: AttachIo): Promise<CommandResult>;
 /** Execute /eval-diff against the session-query seam. */
 declare function executeEvalDiff(ctx: Context, invocation: CommandInvocation, seam?: QuerySeam): Promise<CommandResult>;
 //#endregion
@@ -344,6 +406,17 @@ interface HistorySeam {
     events: readonly unknown[];
   }>;
 }
+/**
+ * Render a history report as a CSV matrix: one row per session, header row
+ * first, so spreadsheets and `pandas.read_csv` consume it directly. The
+ * letter columns (`overall` … `evidenceOrder`) carry grades ('A'–'E',
+ * 'n/a'); the numeric columns carry the raw metric values — the two rates
+ * as 0–1 fractions, `correctionRate` per 10 user turns, `toolLoadValue`
+ * calls per turn (named `…Value` because the bare `toolLoad` name is
+ * already the grade-letter column). `at` is the session creation time as
+ * ISO-8601 UTC, empty when the header carried none.
+ */
+declare function renderHistoryCsv(report: HistoryReport): string;
 /** Render a history report as terminal text. */
 declare function renderHistory(report: HistoryReport): string;
 /** Execute /eval-history against the session-query seam. */
@@ -388,7 +461,7 @@ declare function executeEvalBaseline(ctx: Context, invocation: CommandInvocation
  *
  * @module dsh-session-eval/version
  */
-declare const VERSION = "0.6.0";
+declare const VERSION = "0.7.0";
 //#endregion
 //#region src/index.d.ts
 declare const name = "session-eval";
@@ -405,4 +478,4 @@ declare const inject: string[];
  */
 declare function apply(ctx: Context, config?: unknown): void;
 //#endregion
-export { BASELINE_DIR, BASELINE_FILE, type BaselineIo, type BaselineLoad, type BaselineRecord, type BaselineSeam, type DimensionDelta, type DimensionGrade, EVAL_BASELINE_USAGE, EVAL_DIFF_USAGE, EVAL_HISTORY_USAGE, EVAL_USAGE, type EvalArgs, type EvalBaselineArgs, type EvalDiffArgs, type EvalEvent, type EvalEventKind, type EvalHistoryArgs, type Grade, type GradeCard, type HistoryEntry, type HistoryReport, type HistorySeam, type SessionMetrics, type TrendReport, VERSION, adaptEvents, appendBaselineRecord, apply, bandsFingerprint, buildBaselineRecord, compareSessions, computeMetrics, effectiveBands, executeEval, executeEvalBaseline, executeEvalDiff, executeEvalHistory, formatDimensionChange, gradeSession, id8, inject, latestBaseline, loadBaselineRecords, name, nodeBaselineIo, parseEvalArgs, parseEvalBaselineArgs, parseEvalDiffArgs, parseEvalHistoryArgs, readFormatVersion, renderCard, renderHistory, renderTrend, resolveBaselinePath, zeroProjectionNote };
+export { type AttachIo, BASELINE_DIR, BASELINE_FILE, type BaselineIo, type BaselineLoad, type BaselineRecord, type BaselineSeam, type BaselineSource, type DimensionDelta, type DimensionGrade, EVAL_BASELINE_USAGE, EVAL_DIFF_USAGE, EVAL_HISTORY_USAGE, EVAL_USAGE, type EvalArgs, type EvalBaselineArgs, type EvalDiffArgs, type EvalEvent, type EvalEventKind, type EvalHistoryArgs, type Grade, type GradeCard, type HistoryEntry, type HistoryReport, type HistorySeam, type SessionMetrics, TRANSCRIPTS_DIR, type TrendReport, VERSION, adaptEvents, appendBaselineRecord, apply, artifactId8, bandsFingerprint, buildBaselineRecord, compareSessions, computeMetrics, effectiveBands, executeEval, executeEvalBaseline, executeEvalDiff, executeEvalHistory, findLatestExportArtifact, formatDimensionChange, gradeCompanionPath, gradeSession, id8, inject, latestBaseline, latestExportArtifact, loadBaselineRecords, name, nodeAttachIo, nodeBaselineIo, parseEvalArgs, parseEvalBaselineArgs, parseEvalDiffArgs, parseEvalHistoryArgs, readFormatVersion, renderCard, renderHistory, renderHistoryCsv, renderTrend, resolveBaselinePath, writeGradeCompanion, zeroProjectionNote };
