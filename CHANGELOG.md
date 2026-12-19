@@ -1,3 +1,11 @@
+## 0.7.1 — 2026-12-17
+
+DSH 0.3.0-rc compatibility, and slash-menu commands that wait for their arguments.
+
+- **Compatibility with the DSH 0.3.0-rc train.** Peer ranges for `@deepseek-ai/dsh-commands`, `@deepseek-ai/dsh-llm`, `@deepseek-ai/dsh-session`, `@deepseek-ai/dsh-session-query`, and `@deepseek-ai/dsh-tools` gain `>=0.3.0-rc.1` (the explicit prerelease bound, since semver tuple rules ignore `0.3.x` ranges for prereleases). `@deepseek-ai/cordis` `^4.0.2` already covers the 4.2.x runtime; the `sessionQuery` and `commands` surfaces this plugin uses are unchanged, and the persisted-log filename change (`session.v4.jsonl(.zstd)`) is absorbed by `sessionQuery`.
+- **Fix: commands selected from the slash menu wait for arguments.** `/eval`, `/eval-diff`, `/eval-history`, and `/eval-baseline` registered without an `input` declaration, so slash-menu selection (Tab / Enter) executed them immediately with empty arguments instead of waiting for flags or subcommands. Each registration now carries an `input: { hint }`; a new `test/commandRegistration.test.ts` locks all four definitions.
+- 155 tests, including the two new registration guards.
+
 ## 0.7.0 — 2026-12-03
 
 Interop & export: grades that leave the terminal.

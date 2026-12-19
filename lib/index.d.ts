@@ -461,7 +461,7 @@ declare function executeEvalBaseline(ctx: Context, invocation: CommandInvocation
  *
  * @module dsh-session-eval/version
  */
-declare const VERSION = "0.7.0";
+declare const VERSION = "0.7.1";
 //#endregion
 //#region src/index.d.ts
 declare const name = "session-eval";

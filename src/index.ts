@@ -69,21 +69,25 @@ export function apply(ctx: Context, config?: unknown): void {
       yield ctx.commands.register({
         name: 'eval',
         description: 'Print a deterministic grade card for this session (or another via --id): reliability, re-ask, tool load, evidence order',
+        input: { hint: '[--id <sessionId>] [--json] [--out <path>] [--attach]' },
         handler: (invocation) => executeEval(ctx, invocation, undefined, bands),
       })
       yield ctx.commands.register({
         name: 'eval-diff',
         description: 'Compare two sessions (before, after) and report which dimensions improved or regressed',
+        input: { hint: '<beforeSessionId> <afterSessionId> [--json]' },
         handler: (invocation) => executeEvalDiff(ctx, invocation),
       })
       yield ctx.commands.register({
         name: 'eval-history',
         description: 'Grade the last N sessions in this workspace (default 5) and show whether the trend is improving',
+        input: { hint: '[N] [--json] [--out PATH] [--since 24h|7d|30d]' },
         handler: (invocation) => executeEvalHistory(ctx, invocation, undefined, bands),
       })
       yield ctx.commands.register({
         name: 'eval-baseline',
         description: 'Save a grade baseline for this workspace (set), compare against it (compare), list records (list), or clear the store (clear)',
+        input: { hint: 'set|compare|list|clear [--id <sessionId>]' },
         handler: (invocation) => executeEvalBaseline(ctx, invocation, undefined, bands),
       })
     },
