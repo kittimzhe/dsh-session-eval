@@ -25,5 +25,13 @@ jobs:
       # verified by typecheck + tests above.
       - run: npm run bundle
         if: matrix.node == 22
+      - name: Verify committed lib/ matches a fresh bundle
+        if: matrix.node == 22
+        run: |
+          if [ -n "$(git status --porcelain -- lib)" ]; then
+            echo "::error::lib/ is out of date with src/. Run 'npm run bundle' and commit the result."
+            git status --porcelain -- lib
+            exit 1
+          fi
       - run: npm pack --dry-run
         if: matrix.node == 22

@@ -58,7 +58,8 @@
   "scripts": {
     "bundle": "tsdown",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "release": "node scripts/release.mjs"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-tools": {
