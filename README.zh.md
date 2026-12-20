@@ -54,6 +54,8 @@ Notes:
 
 ## 会话工具链的评测层
 
+> 用上这套工具链了？给旗舰 [`dsh-session-export`](https://github.com/kittimzhe/dsh-session-export) 点个 ⭐，能让更多 DSH 用户发现它。
+
 | 插件 | 层 | 回答的问题 |
 |---|---|---|
 | [`dsh-session-export`](https://www.npmjs.com/package/dsh-session-export) | 证据层 | "这个会话到底发生了什么？" |
