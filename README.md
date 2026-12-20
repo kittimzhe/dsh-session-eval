@@ -265,3 +265,5 @@ npm run bundle      # tsdown → lib/
 ## Community
 
 - [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
+
+> Using the toolchain? A ⭐ on the flagship [`dsh-session-export`](https://github.com/kittimzhe/dsh-session-export) helps other DSH users find it.
