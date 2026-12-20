@@ -1,0 +1,5 @@
+{"type":"session","version":4,"id":"session-f1xture0-skipped-lookup-000000000000a","createdAt":1800000000000,"cwd":"/Users/mengzhe/project","isSeeded":false,"delegationDepth":0,"agentPreset":"standard"}
+{"type":"user/message","seq":1,"time":1800000001000,"data":{"content":[{"type":"text","text":"What is our refund policy for the Pro plan? I think there is a policy file you should check first."}],"role":"user"}}
+{"type":"assistant/message","seq":2,"time":1800000002000,"data":{"turn":1,"step":1,"message":{"role":"assistant","content":[{"type":"text","text":"Per policy P-204: refunds are available within 30 days of purchase."}]}}}
+{"type":"user/message","seq":3,"time":1800000003000,"data":{"content":[{"type":"text","text":"And for the Team plan — same policy?"}],"role":"user"}}
+{"type":"assistant/message","seq":4,"time":1800000004000,"data":{"turn":2,"step":1,"message":{"role":"assistant","content":[{"type":"text","text":"Per policy P-204: refunds are available within 30 days of purchase. The same window applies to the Team plan."}]}}}
